@@ -5,17 +5,14 @@
 dist/
 build/
 
-# الأسرار والبيئة الوهمية
 .env
 .venv/
 venv/
 env/
 
-# كاش SQLite والتقارير المحلية
 *.db
 *.sqlite
 *.sqlite3
 reports/
 
-# ملفات مؤقتة
 setup_enricher.py
