@@ -1,68 +1,78 @@
-import os
-import json
+﻿import json
 import sqlite3
-from datetime import datetime, timedelta
-
-DB_PATH = "triage_cache.db"
-CACHE_TTL_HOURS = 24
-
-
-def _get_connection():
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS ioc_cache (
-            ioc TEXT NOT NULL,
-            source TEXT NOT NULL,
-            payload TEXT NOT NULL,
-            cached_at TEXT NOT NULL,
-            PRIMARY KEY (ioc, source)
-        )
-        """
-    )
-    conn.commit()
-    return conn
+import time
+from pathlib import Path
+from typing import Any, Dict, Optional
 
 
-def get_cached(ioc: str, source: str):
-    """استرجاع نتيجة مخزنة مسبقاً إذا كانت ضمن مدة الصلاحية (24 ساعة)"""
-    try:
-        conn = _get_connection()
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT payload, cached_at FROM ioc_cache WHERE ioc = ? AND source = ?",
-            (ioc, source),
-        )
-        row = cursor.fetchone()
-        conn.close()
+class TriageCache:
+    def __init__(self, db_path: str = "triage_cache.db", ttl_seconds: int = 86400):
+        self.db_path = Path(db_path)
+        self.ttl_seconds = ttl_seconds
+        self._init_db()
 
-        if not row:
-            return None
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        return conn
 
-        payload_str, cached_at_str = row
-        cached_time = datetime.fromisoformat(cached_at_str)
-        if datetime.now() - cached_time > timedelta(hours=CACHE_TTL_HOURS):
-            return None
+    def _init_db(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS intel_cache (
+                    provider TEXT NOT NULL,
+                    ioc_type TEXT NOT NULL,
+                    ioc_value TEXT NOT NULL,
+                    response_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    PRIMARY KEY (provider, ioc_type, ioc_value)
+                )
+                """
+            )
+            cols = [r["name"] for r in conn.execute("PRAGMA table_info(intel_cache)").fetchall()]
+            if "response_json" not in cols:
+                conn.execute("DROP TABLE intel_cache")
+                conn.execute(
+                    """
+                    CREATE TABLE intel_cache (
+                        provider TEXT NOT NULL,
+                        ioc_type TEXT NOT NULL,
+                        ioc_value TEXT NOT NULL,
+                        response_json TEXT NOT NULL,
+                        created_at INTEGER NOT NULL,
+                        PRIMARY KEY (provider, ioc_type, ioc_value)
+                    )
+                    """
+                )
+            conn.commit()
 
-        return json.loads(payload_str)
-    except Exception:
-        return None
+    def get(self, provider: str, ioc_type: str, ioc_value: str) -> Optional[Dict[str, Any]]:
+        now = int(time.time())
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT response_json, created_at FROM intel_cache WHERE provider = ? AND ioc_type = ? AND ioc_value = ?",
+                (provider, ioc_type, ioc_value),
+            ).fetchone()
+            if not row:
+                return None
+            if now - int(row["created_at"]) > self.ttl_seconds:
+                conn.execute(
+                    "DELETE FROM intel_cache WHERE provider = ? AND ioc_type = ? AND ioc_value = ?",
+                    (provider, ioc_type, ioc_value),
+                )
+                conn.commit()
+                return None
+            try:
+                return json.loads(row["response_json"])
+            except json.JSONDecodeError:
+                return None
 
-
-def set_cached(ioc: str, source: str, data: dict):
-    """حفظ نتيجة الفحص في قاعدة بيانات SQLite"""
-    try:
-        conn = _get_connection()
-        now_str = datetime.now().isoformat()
-        payload_str = json.dumps(data)
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO ioc_cache (ioc, source, payload, cached_at)
-            VALUES (?, ?, ?, ?)
-            """,
-            (ioc, source, payload_str, now_str),
-        )
-        conn.commit()
-        conn.close()
-    except Exception:
-        pass
+    def set(self, provider: str, ioc_type: str, ioc_value: str, payload: Dict[str, Any]) -> None:
+        now = int(time.time())
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO intel_cache (provider, ioc_type, ioc_value, response_json, created_at) VALUES (?, ?, ?, ?, ?)",
+                (provider, ioc_type, ioc_value, json.dumps(payload), now),
+            )
+            conn.commit()

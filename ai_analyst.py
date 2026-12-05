@@ -1,71 +1,75 @@
-import os
 import json
-import urllib.request
-import urllib.error
+import os
+from typing import Any, Dict, List
 
 
-GEMINI_MODEL = "gemini-2.5-flash"
+# قائمة الموديلات بالترتيب (من الأفضل إلى الأقل)
+PREFERRED_MODELS = [
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+    "gemini-3.5-flash-lite",
+    "gemini-2.0-flash",          
+]
 
 
-def analyze_incident_with_ai(
+def generate_ai_analysis(
     alert_text: str,
-    iocs: dict,
-    results: list[dict],
-    mitre_techniques: list[str],
-) -> dict | None:
-    """
-    تحليل اختياري للحالة عبر Gemini API لإنتاج:
-    1) ملخص تحقيقي مقترح للمحلل
-    2) شرح مبسط للأوامر المشفرة أو السلوك المشبوه
-    3) خطوات استجابة أولية مرتبة حسب الأولوية
-    """
+    iocs: Dict[str, Any],
+    enrichment: Dict[str, Any],
+    mitre_matches: List[Dict[str, str]],
+    risk_assessment: Dict[str, Any],
+) -> str:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
-        return None
-
-    compact_context = {
-        "alert_excerpt": alert_text[:2500],
-        "decoded_base64": iocs.get("base64", []),
-        "mitre_techniques": mitre_techniques,
-        "enriched_iocs": results,
-    }
-
-    prompt = (
-        "You are a senior SOC & Incident Response analyst. "
-        "Analyze the following triage data and respond ONLY in valid JSON with keys: "
-        "'executive_summary' (concise Arabic summary for a SOC case note), "
-        "'behavior_explanation' (clear Arabic explanation of commands/techniques observed), "
-        "'next_steps' (array of 3 to 5 prioritized actionable response steps in Arabic).\n\n"
-        f"TRIAGE_DATA:\n{json.dumps(compact_context, ensure_ascii=False)}"
-    )
-
-    url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{GEMINI_MODEL}:generateContent?key={api_key}"
-    )
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "responseMimeType": "application/json",
-            "temperature": 0.2,
-        },
-    }
-
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
+        return (
+            "AI analysis skipped: GEMINI_API_KEY is not configured in .env. "
+            "Add your Gemini API key to enable automated SOC Tier-1/Tier-2 case summaries."
+        )
 
     try:
-        with urllib.request.urlopen(req, timeout=25) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-            candidates = body.get("candidates", [])
-            if not candidates:
-                return None
-            parts = candidates[0].get("content", {}).get("parts", [])
-            raw_text = "".join(p.get("text", "") for p in parts).strip()
-            return json.loads(raw_text)
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, KeyError, ValueError):
-        return None
+        from google import genai
+    except ImportError:
+        return "AI analysis skipped: google-genai package is not installed."
+
+    prompt = f"""
+You are a Senior SOC Analyst performing rapid alert triage.
+Analyze the alert details, extracted IOCs, threat intelligence enrichment, MITRE ATT&CK mappings, and risk score below.
+Provide a concise, actionable triage assessment in English using the exact sections below:
+
+1. Executive Summary (2-3 sentences explaining what happened and whether it looks like a True Positive, False Positive, or Needs Investigation)
+2. Key Findings & IOC Assessment
+3. Recommended Containment & Remediation Steps (bullet points)
+4. Next Investigation Queries (what logs/telemetry the analyst should check next)
+
+--- ALERT TEXT ---
+{alert_text}
+
+--- EXTRACTED IOCS ---
+{json.dumps(iocs, indent=2)}
+
+--- THREAT INTELLIGENCE ---
+{json.dumps(enrichment, indent=2)}
+
+--- MITRE ATT&CK MAPPING ---
+{json.dumps(mitre_matches, indent=2)}
+
+--- RISK ASSESSMENT ---
+{json.dumps(risk_assessment, indent=2)}
+"""
+
+    client = genai.Client(api_key=api_key)
+    last_error = None
+
+    for model_name in PREFERRED_MODELS:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+            )
+            if response.text:
+                return f"**Model used:** `{model_name}`\n\n{response.text.strip()}"
+        except Exception as exc:
+            last_error = str(exc)
+            continue
+
+    return f"AI analysis error: All preferred models failed.\nLast error: {last_error}"

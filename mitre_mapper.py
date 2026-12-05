@@ -1,67 +1,99 @@
+import re
+from typing import Dict, List
+
+
 MITRE_RULES = [
     {
-        "keywords": ["powershell", "encodedcommand", "iex", "invoke-expression", "cmd.exe", "wscript", "cscript"],
-        "technique": "T1059 - Command and Scripting Interpreter",
+        "technique_id": "T1566.001",
+        "technique_name": "Phishing: Spearphishing Attachment",
+        "tactic": "Initial Access",
+        "patterns": [r"phishing", r"attachment", r"\.iso\b", r"\.lnk\b", r"macro", r"invoice.*\.zip"],
+    },
+    {
+        "technique_id": "T1566.002",
+        "technique_name": "Phishing: Spearphishing Link",
+        "tactic": "Initial Access",
+        "patterns": [r"phishing", r"malicious url", r"credential harvest", r"login\.microsoft", r"hxxps?://"],
+    },
+    {
+        "technique_id": "T1059.001",
+        "technique_name": "Command and Scripting Interpreter: PowerShell",
         "tactic": "Execution",
-        "url": "https://attack.mitre.org/techniques/T1059/",
+        "patterns": [r"powershell", r"-enc\b", r"-encodedcommand", r"iex\s*\(", r"invoke-expression", r"downloadstring"],
     },
     {
-        "keywords": ["downloadstring", "webclient", "certutil", "bitsadmin", "curl", "wget", "invoke-webrequest"],
-        "technique": "T1105 - Ingress Tool Transfer",
-        "tactic": "Command and Control",
-        "url": "https://attack.mitre.org/techniques/T1105/",
+        "technique_id": "T1059.003",
+        "technique_name": "Command and Scripting Interpreter: Windows Command Shell",
+        "tactic": "Execution",
+        "patterns": [r"cmd\.exe", r"/c\s+", r"batch script", r"\.bat\b"],
     },
     {
-        "keywords": ["c2", "command and control", "beacon", "callback"],
-        "technique": "T1071 - Application Layer Protocol",
-        "tactic": "Command and Control",
-        "url": "https://attack.mitre.org/techniques/T1071/",
-    },
-    {
-        "keywords": ["lsass", "mimikatz", "sekurlsa", "credential", "sam", "ntds.dit"],
-        "technique": "T1003 - OS Credential Dumping",
+        "technique_id": "T1110",
+        "technique_name": "Brute Force",
         "tactic": "Credential Access",
-        "url": "https://attack.mitre.org/techniques/T1003/",
+        "patterns": [r"brute\s*force", r"failed login", r"multiple failed", r"event\s*id\s*4625", r"password spray"],
     },
     {
-        "keywords": ["schtasks", "scheduled task", "run key", "registry run", "startup"],
-        "technique": "T1053 / T1547 - Scheduled Task or Boot/Logon Autostart Execution",
+        "technique_id": "T1078",
+        "technique_name": "Valid Accounts",
+        "tactic": "Initial Access / Persistence",
+        "patterns": [r"impossible travel", r"unusual sign-in", r"compromised account", r"event\s*id\s*4624", r"anomalous login"],
+    },
+    {
+        "technique_id": "T1053.005",
+        "technique_name": "Scheduled Task/Job: Scheduled Task",
         "tactic": "Persistence",
-        "url": "https://attack.mitre.org/techniques/T1053/",
+        "patterns": [r"schtasks", r"scheduled task", r"event\s*id\s*4698"],
     },
     {
-        "keywords": ["psexec", "wmi", "rdp", "smb", "lateral movement"],
-        "technique": "T1021 - Remote Services",
-        "tactic": "Lateral Movement",
-        "url": "https://attack.mitre.org/techniques/T1021/",
+        "technique_id": "T1547.001",
+        "technique_name": "Boot or Logon Autostart Execution: Registry Run Keys",
+        "tactic": "Persistence",
+        "patterns": [r"currentversion\\run", r"reg add", r"autorun", r"startup folder"],
     },
     {
-        "keywords": ["base64", "obfuscated", "amsi", "bypass", "defender"],
-        "technique": "T1027 / T1562 - Obfuscated Files or Information / Impair Defenses",
-        "tactic": "Defense Evasion",
-        "url": "https://attack.mitre.org/techniques/T1027/",
+        "technique_id": "T1003.001",
+        "technique_name": "OS Credential Dumping: LSASS Memory",
+        "tactic": "Credential Access",
+        "patterns": [r"lsass", r"mimikatz", r"sekurlsa", r"procdump.*lsass"],
+    },
+    {
+        "technique_id": "T1071.001",
+        "technique_name": "Application Layer Protocol: Web Protocols",
+        "tactic": "Command and Control",
+        "patterns": [r"c2\b", r"command and control", r"beacon", r"cobalt strike", r"outbound http", r"suspicious user-agent"],
+    },
+    {
+        "technique_id": "T1041",
+        "technique_name": "Exfiltration Over C2 Channel",
+        "tactic": "Exfiltration",
+        "patterns": [r"exfiltration", r"large outbound", r"data transfer", r"archive.*upload"],
+    },
+    {
+        "technique_id": "T1486",
+        "technique_name": "Data Encrypted for Impact",
+        "tactic": "Impact",
+        "patterns": [r"ransomware", r"vssadmin.*delete", r"shadow copy", r"encrypted files", r"ransom note"],
     },
 ]
 
 
-def map_mitre_techniques(text: str) -> list:
-    """مطابقة كلمات الدلائل في نص التنبيه (والنصوص المفكوكة) مع تقنيات MITRE ATT&CK"""
-    if not text:
-        return []
-
-    lower_text = text.lower()
-    matches = []
-    seen_techniques = set()
+def map_mitre_techniques(alert_text: str) -> List[Dict[str, str]]:
+    matches: List[Dict[str, str]] = []
+    lowered = alert_text.lower()
 
     for rule in MITRE_RULES:
-        if any(kw in lower_text for kw in rule["keywords"]):
-            tech = rule["technique"]
-            if tech not in seen_techniques:
-                seen_techniques.add(tech)
-                matches.append({
-                    "technique": tech,
-                    "tactic": rule["tactic"],
-                    "url": rule["url"],
-                })
+        matched_keywords = []
+        for pattern in rule["patterns"]:
+            if re.search(pattern, lowered, flags=re.IGNORECASE):
+                matched_keywords.append(pattern)
+
+        if matched_keywords:
+            matches.append({
+                "technique_id": rule["technique_id"],
+                "technique_name": rule["technique_name"],
+                "tactic": rule["tactic"],
+                "matched_indicators": ", ".join(matched_keywords),
+            })
 
     return matches

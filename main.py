@@ -1,372 +1,218 @@
-import os
-import sys
+﻿import argparse
 import json
-from datetime import datetime, timezone
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict
+
+from dotenv import load_dotenv
 from rich.console import Console
-from rich.table import Table
 from rich.panel import Panel
+from rich.table import Table
+
+from ai_analyst import generate_ai_analysis
+from enricher import ThreatIntelEnricher
 from extractor import extract_iocs
-from enricher import check_ip_abuseipdb, check_vt
 from mitre_mapper import map_mitre_techniques
-from scorer import evaluate_risk
-from ai_analyst import analyze_incident_with_ai
+from scorer import calculate_risk_score
 
 
-def load_local_env(env_path: str = ".env") -> None:
-    if not os.path.exists(env_path):
-        return
-    try:
-        from dotenv import load_dotenv
-        load_dotenv(env_path, override=False)
-        return
-    except ImportError:
-        pass
-
-    with open(env_path, "r", encoding="utf-8") as f:
-        for line in f:
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#") or "=" not in stripped:
-                continue
-            key, val = stripped.split("=", 1)
-            key = key.strip()
-            val = val.strip().strip('"').strip("'")
-            if key and key not in os.environ:
-                os.environ[key] = val
-
-
-load_local_env()
 console = Console()
 
 
-def get_severity_style(severity: str) -> str:
-    styles = {
-        "CRITICAL": "bold white on red",
-        "HIGH": "bold red",
-        "MEDIUM": "bold yellow",
-        "LOW / BENIGN": "bold green",
-    }
-    return styles.get(severity, "white")
+def read_alert_input(file_path: str | None, raw_text: str | None) -> str:
+    if raw_text:
+        return raw_text.strip()
+    if file_path:
+        path = Path(file_path)
+        if not path.exists():
+            console.print(f"[bold red]Error:[/bold red] File not found: {file_path}")
+            sys.exit(1)
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    if not sys.stdin.isatty():
+        return sys.stdin.read().strip()
+
+    console.print("[bold red]Error:[/bold red] Provide an alert using --file, --text, or standard input.")
+    sys.exit(1)
 
 
-def print_executive_summary(results: list, mitre_matches: list, base64_items: list) -> None:
-    """عرض ملخص سريع بأعلى خطورة للمحلل قبل الجدول التفصيلي"""
-    if not results:
-        console.print(
-            Panel(
-                "No actionable external IOCs extracted.",
-                title="Executive High-Risk Summary",
-                border_style="yellow",
-            )
-        )
-        return
-
-    highest = max(results, key=lambda r: r.get("score", 0))
-    high_or_crit = [r for r in results if r.get("score", 0) >= 70]
-    top_score = highest.get("score", 0)
-
-    lines = [
-        f"[bold]Top Risk IOC:[/bold] {highest['ioc']} ({highest['type']}) — [bold]{top_score}/100[/bold] [{highest['severity']}]",
-        f"[bold]Recommended First Action:[/bold] {highest['action']}",
-        f"[bold]High/Critical Count:[/bold] {len(high_or_crit)} of {len(results)} IOC(s) | "
-        f"[bold]MITRE Techniques:[/bold] {len(mitre_matches)} | "
-        f"[bold]Decoded Base64:[/bold] {len(base64_items)}",
-    ]
-
-    if top_score >= 70:
-        border = "red"
-    elif top_score >= 35:
-        border = "yellow"
-    else:
-        border = "green"
-
-    console.print(Panel("\n".join(lines), title="Executive High-Risk Summary", border_style=border))
-
-
-def generate_case_note(
-    results: list,
+def display_results(
+    iocs: Dict[str, Any],
+    enrichment: Dict[str, Any],
     mitre_matches: list,
-    base64_items: list,
-    ai_insight: dict | None = None,
-) -> str:
-    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    lines = [
-        f"# SOC Triage Case Note - {now}",
-        "",
-        "## MITRE ATT&CK Mapping",
-    ]
-
-    if mitre_matches:
-        for m in mitre_matches:
-            lines.append(f"- **{m['technique']}** (*Tactic:* {m['tactic']}) - {m['url']}")
-    else:
-        lines.append("- No explicit MITRE technique keyword matched.")
-
-    if base64_items:
-        lines.extend(["", "## Decoded Base64 Strings"])
-        for item in base64_items:
-            single_line = item["decoded"].replace("\r", " ").replace("\n", " ")
-            lines.append(f"- `{item['encoded']}` -> `{single_line}`")
-
-    lines.extend(["", "## Enriched IOCs & Verdict"])
-    if results:
-        for r in results:
-            lines.append(
-                f"- `{r['ioc']}` ({r['type']}) | Score: **{r['score']}/100** | "
-                f"Severity: **{r['severity']}** | Action: {r['action']}"
-            )
-    else:
-        lines.append("- No public IOCs found for enrichment.")
-
-    if ai_insight:
-        lines.extend([
-            "",
-            "## AI Triage Assistant",
-            f"- **Summary:** {ai_insight.get('executive_summary', '')}",
-            f"- **Behavior Explanation:** {ai_insight.get('behavior_explanation', '')}",
-        ])
-        next_steps = ai_insight.get("next_steps", [])
-        if next_steps:
-            lines.append("- **Recommended Next Steps:**")
-            for idx, step in enumerate(next_steps, 1):
-                lines.append(f"  {idx}. {step}")
-
-    lines.extend([
-        "",
-        "## Analyst Summary",
-        "Automated enrichment and MITRE mapping completed. Validate high/critical indicators against endpoint and network telemetry before taking final action.",
-    ])
-    return "\n".join(lines)
-
-
-def save_case_note(markdown_content: str, timestamp_str: str | None = None) -> str:
-    os.makedirs("reports", exist_ok=True)
-    ts = timestamp_str or datetime.now().strftime("%Y%m%d_%H%M%S")
-    filename = f"case_note_{ts}.md"
-    filepath = os.path.join("reports", filename)
-    with open(filepath, "w", encoding="utf-8") as f:
-        f.write(markdown_content)
-    return filepath
-
-
-def save_json_report(
-    source_label: str,
-    iocs: dict,
-    results: list,
-    mitre_matches: list,
-    ai_insight: dict | None = None,
-    timestamp_str: str | None = None,
-) -> str:
-    os.makedirs("reports", exist_ok=True)
-    ts = timestamp_str or datetime.now().strftime("%Y%m%d_%H%M%S")
-    filename = f"case_note_{ts}.json"
-    filepath = os.path.join("reports", filename)
-
-    highest = max(results, key=lambda r: r.get("score", 0), default=None)
-    payload = {
-        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
-        "source": source_label,
-        "highest_risk_ioc": highest,
-        "mitre_attack_techniques": mitre_matches,
-        "decoded_base64": iocs.get("base64", []),
-        "iocs_extracted": {
-            "ips": iocs.get("ips", []),
-            "hashes": iocs.get("hashes", []),
-            "domains": iocs.get("domains", []),
-        },
-        "results": results,
-        "ai_assistant": ai_insight,
+    risk: Dict[str, Any],
+    ai_summary: str,
+) -> None:
+    severity = risk["severity"]
+    color_map = {
+        "CRITICAL": "bold red",
+        "HIGH": "red",
+        "MEDIUM": "yellow",
+        "LOW": "green",
     }
-    with open(filepath, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2, ensure_ascii=False)
-    return filepath
+    sev_style = color_map.get(severity, "white")
 
-
-def run_triage(alert_text: str, source_label: str = "built-in sample"):
     console.print(
-        Panel.fit(
-            "[bold cyan]SOC Fast Triage Tool[/bold cyan]\n"
-            "Automated Enrichment, Defang/Base64 Decoding, MITRE Mapping & Case Note",
-            border_style="cyan",
+        Panel(
+            f"[{sev_style}]SEVERITY: {severity} ({risk['score']}/100)[/{sev_style}]\n"
+            + "\n".join(f"- {r}" for r in risk["reasons"]),
+            title="SOC Fast Triage - Risk Assessment",
+            border_style=sev_style,
         )
     )
 
-    with console.status("[bold green]Extracting IOCs and decoding obfuscated strings..."):
-        iocs = extract_iocs(alert_text)
+    ioc_table = Table(title="Extracted & Enriched Indicators of Compromise (IOCs)")
+    ioc_table.add_column("Type", style="cyan", no_wrap=True)
+    ioc_table.add_column("Indicator", style="white")
+    ioc_table.add_column("Threat Intelligence Summary", style="magenta")
 
-    combined_context_text = alert_text + "\n" + "\n".join(
-        item["decoded"] for item in iocs["base64"]
-    )
-    mitre_matches = map_mitre_techniques(combined_context_text)
+    for ip, data in enrichment.get("ips", {}).items():
+        vt = data.get("virustotal", {})
+        abuse = data.get("abuseipdb", {})
+        vt_str = f"VT Malicious: {vt.get('malicious', 'N/A')}" if vt.get("status") == "ok" else f"VT: {vt.get('status')}"
+        abuse_str = (
+            f"AbuseIPDB: {abuse.get('abuse_confidence_score', 0)}% ({abuse.get('country_code', 'N/A')})"
+            if abuse.get("status") == "ok"
+            else f"AbuseIPDB: {abuse.get('status')}"
+        )
+        ioc_table.add_row("Public IP", ip, f"{vt_str} | {abuse_str}")
 
-    if iocs["base64"]:
-        console.print("\n[bold yellow]Decoded Base64 Strings Detected:[/bold yellow]")
-        for item in iocs["base64"]:
-            console.print(f"  [dim]{item['encoded']}[/dim] -> [white]{item['decoded']}[/white]")
+    for domain, data in enrichment.get("domains", {}).items():
+        vt = data.get("virustotal", {})
+        vt_str = f"VT Malicious: {vt.get('malicious', 'N/A')}" if vt.get("status") == "ok" else f"VT: {vt.get('status')}"
+        ioc_table.add_row("Domain", domain, vt_str)
+
+    for url, data in enrichment.get("urls", {}).items():
+        vt = data.get("virustotal", {})
+        vt_str = f"VT Malicious: {vt.get('malicious', 'N/A')}" if vt.get("status") == "ok" else f"VT: {vt.get('status')}"
+        ioc_table.add_row("URL", url, vt_str)
+
+    for file_hash, data in enrichment.get("hashes", {}).items():
+        vt = data.get("virustotal", {})
+        vt_str = f"VT Malicious: {vt.get('malicious', 'N/A')}" if vt.get("status") == "ok" else f"VT: {vt.get('status')}"
+        ioc_table.add_row("Hash", file_hash, vt_str)
+
+    for priv_ip in iocs.get("private_ips", []):
+        ioc_table.add_row("Private IP", priv_ip, "Internal network address (enrichment skipped)")
+
+    console.print(ioc_table)
 
     if mitre_matches:
-        console.print("\n[bold magenta]Mapped MITRE ATT&CK Techniques:[/bold magenta]")
-        for m in mitre_matches:
-            console.print(f"  • [bold]{m['technique']}[/bold] ([cyan]{m['tactic']}[/cyan])")
+        mitre_table = Table(title="MITRE ATT&CK Mapping")
+        mitre_table.add_column("Technique ID", style="bold yellow")
+        mitre_table.add_column("Name", style="white")
+        mitre_table.add_column("Tactic", style="cyan")
+        for item in mitre_matches:
+            mitre_table.add_row(item["technique_id"], item["technique_name"], item["tactic"])
+        console.print(mitre_table)
+
+    console.print(Panel(ai_summary, title="AI Analyst Case Note", border_style="blue"))
+
+
+def save_reports(
+    output_dir: str,
+    alert_text: str,
+    iocs: Dict[str, Any],
+    enrichment: Dict[str, Any],
+    mitre_matches: list,
+    risk: Dict[str, Any],
+    ai_summary: str,
+) -> tuple[Path, Path]:
+    reports_path = Path(output_dir)
+    reports_path.mkdir(parents=True, exist_ok=True)
+
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    md_file = reports_path / f"case_note_{timestamp}.md"
+    json_file = reports_path / f"case_note_{timestamp}.json"
+
+    payload = {
+        "generated_at": datetime.now().isoformat(),
+        "risk_assessment": risk,
+        "iocs": iocs,
+        "enrichment": enrichment,
+        "mitre_attack": mitre_matches,
+        "ai_analysis": ai_summary,
+        "raw_alert": alert_text,
+    }
+    json_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    mitre_lines = (
+        "\n".join(
+            f"- **{m['technique_id']}** - {m['technique_name']} ({m['tactic']})"
+            for m in mitre_matches
+        )
+        if mitre_matches
+        else "- None matched"
+    )
+    reason_lines = "\n".join(f"- {r}" for r in risk["reasons"])
+
+    md_content = (
+        f"# SOC Fast Triage Case Note\n"
+        f"- **Generated At:** {payload['generated_at']}\n"
+        f"- **Severity:** {risk['severity']}\n"
+        f"- **Risk Score:** {risk['score']}/100\n\n"
+        f"## Risk Breakdown\n"
+        f"{reason_lines}\n\n"
+        f"## MITRE ATT&CK Mapping\n"
+        f"{mitre_lines}\n\n"
+        f"## Extracted IOCs\n"
+        f"```json\n"
+        f"{json.dumps(iocs, indent=2)}\n"
+        f"```\n"
+    )
+
+    md_file.write_text(md_content, encoding="utf-8")
+
+    return md_file, json_file
+
+
+def main():
+    load_dotenv()
+
+    parser = argparse.ArgumentParser(description="SOC Fast Triage Tool")
+    parser.add_argument("--file", "-f", help="Path to alert file")
+    parser.add_argument("--text", "-t", help="Raw alert text")
+    parser.add_argument("--output", "-o", default="reports", help="Output directory for reports")
+    parser.add_argument("--no-ai", action="store_true", help="Skip AI analysis")
+    args = parser.parse_args()
+
+    alert_text = read_alert_input(args.file, args.text)
+
+    console.print("[bold cyan]Extracting IOCs...[/bold cyan]")
+    iocs = extract_iocs(alert_text)
+
+    console.print("[bold cyan]Enriching indicators...[/bold cyan]")
+    enricher = ThreatIntelEnricher()
+    enrichment = enricher.enrich(iocs)
+
+    console.print("[bold cyan]Mapping MITRE ATT&CK techniques...[/bold cyan]")
+    mitre_matches = map_mitre_techniques(alert_text)
+
+    console.print("[bold cyan]Calculating risk score...[/bold cyan]")
+    risk = calculate_risk_score(alert_text, enrichment, mitre_matches)
+
+    if args.no_ai:
+        ai_summary = "AI analysis skipped (--no-ai flag used)."
     else:
-        console.print("\n[dim]No MITRE ATT&CK technique keywords matched.[/dim]")
+        console.print("[bold cyan]Generating AI analysis...[/bold cyan]")
+        ai_summary = generate_ai_analysis(alert_text, iocs, enrichment, mitre_matches, risk)
 
-    total_iocs = len(iocs["ips"]) + len(iocs["hashes"]) + len(iocs["domains"])
-    results = []
+    display_results(iocs, enrichment, mitre_matches, risk, ai_summary)
 
-    if total_iocs == 0:
-        console.print("\n[yellow]No public IPs, Hashes, or Domains found in the provided alert.[/yellow]")
-    else:
-        console.print(
-            f"\n[bold]Found {total_iocs} IOC(s):[/bold] "
-            f"{len(iocs['ips'])} IPs, {len(iocs['hashes'])} Hashes, {len(iocs['domains'])} Domains.\n"
-        )
+    md_file, json_file = save_reports(
+        args.output,
+        alert_text,
+        iocs,
+        enrichment,
+        mitre_matches,
+        risk,
+        ai_summary,
+    )
 
-        table = Table(title="Triage Analysis Results", show_lines=True)
-        table.add_column("IOC", style="cyan", no_wrap=True)
-        table.add_column("Type", style="magenta")
-        table.add_column("VirusTotal (Mal/Susp)", justify="center")
-        table.add_column("AbuseIPDB / Context", justify="left")
-        table.add_column("Risk Score", justify="center")
-        table.add_column("Severity & Action", justify="center")
-
-        with console.status("[bold green]Querying Threat Intelligence APIs (with SQLite cache)..."):
-            for ip in iocs["ips"]:
-                vt_res = check_vt(ip, "ip")
-                abuse_res = check_ip_abuseipdb(ip)
-                score, severity, action = evaluate_risk(vt_res, abuse_res)
-
-                if "error" not in vt_res:
-                    vt_tag = " [cached]" if vt_res.get("from_cache") else ""
-                    vt_str = f"{vt_res.get('malicious', 0)}/{vt_res.get('suspicious', 0)}{vt_tag}"
-                else:
-                    vt_str = vt_res["error"]
-
-                if "error" not in abuse_res:
-                    ab_tag = " [cached]" if abuse_res.get("from_cache") else ""
-                    abuse_str = (
-                        f"Score: {abuse_res.get('abuse_score')}% | "
-                        f"{abuse_res.get('country')} ({abuse_res.get('isp')}){ab_tag}"
-                    )
-                else:
-                    abuse_str = abuse_res["error"]
-
-                style = get_severity_style(severity)
-                table.add_row(
-                    ip,
-                    "IP",
-                    vt_str,
-                    abuse_str,
-                    f"{score}/100",
-                    f"[{style}]{severity}[/{style}]\n{action}",
-                )
-                results.append({
-                    "ioc": ip,
-                    "type": "IP",
-                    "score": score,
-                    "severity": severity,
-                    "action": action,
-                })
-
-            for h in iocs["hashes"]:
-                vt_res = check_vt(h, "hash")
-                score, severity, action = evaluate_risk(vt_res)
-
-                if "error" not in vt_res:
-                    vt_tag = " [cached]" if vt_res.get("from_cache") else ""
-                    vt_str = f"{vt_res.get('malicious', 0)}/{vt_res.get('suspicious', 0)}{vt_tag}"
-                else:
-                    vt_str = vt_res["error"]
-
-                style = get_severity_style(severity)
-                table.add_row(
-                    h[:16] + "...",
-                    "Hash",
-                    vt_str,
-                    "File Hash Check",
-                    f"{score}/100",
-                    f"[{style}]{severity}[/{style}]\n{action}",
-                )
-                results.append({
-                    "ioc": h,
-                    "type": "Hash",
-                    "score": score,
-                    "severity": severity,
-                    "action": action,
-                })
-
-            for domain in iocs["domains"]:
-                vt_res = check_vt(domain, "domain")
-                score, severity, action = evaluate_risk(vt_res)
-
-                if "error" not in vt_res:
-                    vt_tag = " [cached]" if vt_res.get("from_cache") else ""
-                    vt_str = f"{vt_res.get('malicious', 0)}/{vt_res.get('suspicious', 0)}{vt_tag}"
-                else:
-                    vt_str = vt_res["error"]
-
-                style = get_severity_style(severity)
-                table.add_row(
-                    domain,
-                    "Domain",
-                    vt_str,
-                    "Domain Reputation",
-                    f"{score}/100",
-                    f"[{style}]{severity}[/{style}]\n{action}",
-                )
-                results.append({
-                    "ioc": domain,
-                    "type": "Domain",
-                    "score": score,
-                    "severity": severity,
-                    "action": action,
-                })
-
-        print_executive_summary(results, mitre_matches, iocs["base64"])
-        console.print()
-        console.print(table)
-
-    ai_insight = analyze_incident_with_ai(alert_text, iocs, results, mitre_matches)
-    if ai_insight:
-        steps_formatted = "\n".join(
-            f"  {idx + 1}. {step}" for idx, step in enumerate(ai_insight.get("next_steps", []))
-        )
-        ai_panel_text = (
-            f"[bold]Summary:[/bold] {ai_insight.get('executive_summary', '')}\n\n"
-            f"[bold]Behavior Explanation:[/bold] {ai_insight.get('behavior_explanation', '')}\n\n"
-            f"[bold]Recommended Next Steps:[/bold]\n{steps_formatted}"
-        )
-        console.print()
-        console.print(Panel(ai_panel_text, title="AI Triage Assistant", border_style="cyan"))
-
-    run_ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    case_note_md = generate_case_note(results, mitre_matches, iocs["base64"], ai_insight)
-    saved_md_path = save_case_note(case_note_md, run_ts)
-    saved_json_path = save_json_report(source_label, iocs, results, mitre_matches, ai_insight, run_ts)
-
-    console.print(f"\n[bold green]Analyst Case Note saved to:[/bold green] {saved_md_path}")
-    console.print(f"[bold green]JSON Report saved to:[/bold green] {saved_json_path}")
+    console.print(f"\n[bold green]Reports saved:[/bold green]")
+    console.print(f"  → Markdown: {md_file}")
+    console.print(f"  → JSON    : {json_file}")
 
 
 if __name__ == "__main__":
-    sample_alert = """
-    Alert: Suspicious PowerShell execution and outbound connection to C2 infrastructure.
-    Source IP: 10.0.0.15
-    Destination IP: 185[.]220[.]101[.]34
-    Malicious Domain: hxxp://update-windows-service[.]com
-    Process Hash: 44d88612fea8a8f36de82e1278abb02f
-    Encoded Command: aWV4IChOZXctT2JqZWN0IE5ldC5XZWJDbGllbnQpLkRvd25sb2FkU3RyaW5nKCdodHRwOi8vZXZpbC5jb20vc2hlbGwucHMxJyk=
-    """
-
-    if len(sys.argv) > 1:
-        file_path = sys.argv[1]
-        try:
-            with open(file_path, "r", encoding="utf-8") as f:
-                content = f.read()
-            run_triage(content, source_label=file_path)
-        except FileNotFoundError:
-            console.print(f"[bold red]File not found:[/bold red] {file_path}")
-    else:
-        console.print(
-            "[dim]Running with built-in sample alert. Pass a file path to analyze custom alerts.[/dim]\n"
-        )
-        run_triage(sample_alert, source_label="sample_alert")
+    main()

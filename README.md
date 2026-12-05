@@ -1,27 +1,29 @@
 # SOC Fast Triage
 
-A rule-based Python CLI tool built to speed up initial SOC alert triage by extracting and defanging IOCs, decoding Base64 strings, mapping MITRE ATT&CK techniques, enriching indicators via threat intelligence APIs with local SQLite caching, and generating Markdown and JSON case notes—with an optional Gemini AI triage assistant.
+A Python command-line tool designed for SOC Tier-1 and Tier-2 analysts to accelerate initial alert triage. It automatically extracts and refangs Indicators of Compromise (IOCs), enriches them against threat intelligence APIs, maps alert behaviors to MITRE ATT&CK techniques, calculates a weighted risk score, and generates structured Markdown and JSON case notes.
 
-## Key Features
+## Features
 
-- **IOC Extraction & Noise Filtering:** Extracts public IPs, file hashes, and domains (including defanged formats like `hxxp://` and `[.]`) while filtering out non-actionable noise.
-- **Base64 Decoding:** Detects and decodes encoded strings/commands for faster inspection of suspicious execution chains.
-- **MITRE ATT&CK Mapping:** Maps observed behaviors and decoded context to relevant MITRE ATT&CK techniques and tactics.
-- **Threat Intelligence Enrichment & SQLite Caching:** Queries **VirusTotal** and **AbuseIPDB** and caches results locally in SQLite to reduce redundant API calls.
-- **Risk Scoring & Executive Summary:** Calculates a `0–100` risk score per indicator, assigns severity levels, recommends initial response actions, and highlights the highest-risk IOC upfront.
-- **Dual Reporting (Markdown & JSON):** Exports structured analyst case notes (`.md`) and machine-readable reports (`.json`) into the `reports/` directory.
-- **Optional AI Triage Assistant:** Optionally uses the Gemini API (`GEMINI_API_KEY`) to produce a concise case summary, behavior explanation, and prioritized next steps—falling back cleanly to rule-based triage when no key is set.
+- **IOC Extraction & Refanging:** Extracts public/private IPv4 addresses, domains, URLs, email addresses, and file hashes (MD5, SHA1, SHA256), automatically converting defanged indicators (`hxxp://`, `[.]`, `[@]`).
+- **Threat Intelligence Enrichment:** Queries **VirusTotal** (IPs, domains, URLs, file hashes) and **AbuseIPDB** (IP reputation, confidence score, ISP, Tor status).
+- **Local SQLite Caching:** Caches API responses for 24 hours in `triage_cache.db` to conserve API rate limits and speed up repeated lookups.
+- **MITRE ATT&CK Mapping:** Maps alert keywords and command-line behaviors to relevant MITRE ATT&CK techniques and tactics.
+- **Risk Scoring Engine:** Calculates a normalized `0-100` risk score (`LOW`, `MEDIUM`, `HIGH`, `CRITICAL`) with clear scoring justifications.
+- **AI Case Summary (Optional):** Uses **Google Gemini** (`gemini-2.5-flash`) to generate an executive summary, containment actions, and follow-up investigation steps.
+- **Automated Reporting:** Exports clean `.md` and `.json` triage reports into the `reports/` directory.
 
 ## Project Structure
 
 ```text
 soc-fast-triage/
-├── main.py            # CLI entrypoint, risk summary panel, and report exporters
-├── extractor.py       # IOC extraction, defanging normalization, and Base64 decoding
-├── enricher.py        # VirusTotal & AbuseIPDB lookups with SQLite caching
-├── mitre_mapper.py    # MITRE ATT&CK keyword & context mapping
-├── scorer.py          # Risk scoring, severity classification, and action guidance
-├── ai_analyst.py      # Optional Gemini AI triage assistant
-├── reports/           # Generated Markdown and JSON case notes
-├── .env.example       # Environment variable template
-└── requirements.txt   # Python dependencies
+├── main.py                  # CLI entry point, terminal output, and report generation
+├── extractor.py             # IOC extraction and defanged indicator normalization
+├── enricher.py              # VirusTotal and AbuseIPDB API integrations
+├── cache.py                 # SQLite caching layer for threat intelligence responses
+├── mitre_mapper.py          # Rule-based MITRE ATT&CK technique mapper
+├── scorer.py                # Risk scoring and severity classification engine
+├── ai_analyst.py            # Gemini AI triage summary generator
+├── requirements.txt         # Python dependencies
+├── .env.example             # Environment variable template
+├── sample_alert.txt         # Sample PowerShell/C2 alert for testing
+└── phishing_auth_alert.txt  # Sample phishing/impossible travel alert for testing
