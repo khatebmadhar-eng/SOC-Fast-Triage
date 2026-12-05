@@ -3,7 +3,6 @@ import os
 from typing import Any, Dict, List
 
 
-# قائمة الموديلات بالترتيب (من الأفضل إلى الأقل)
 PREFERRED_MODELS = [
     "gemini-3.8-flash",
     "gemini-4-hydrogen",
