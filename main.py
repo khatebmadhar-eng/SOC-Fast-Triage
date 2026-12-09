@@ -3,7 +3,7 @@ import json
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from dotenv import load_dotenv
 from rich.console import Console
@@ -15,6 +15,7 @@ from enricher import ThreatIntelEnricher
 from extractor import extract_iocs
 from mitre_mapper import map_mitre_techniques
 from scorer import calculate_risk_score
+from timeline import extract_timeline
 
 
 console = Console()
@@ -40,10 +41,15 @@ def display_results(
     iocs: Dict[str, Any],
     enrichment: Dict[str, Any],
     mitre_matches: list,
+    timeline: List[Dict[str, Any]],
     risk: Dict[str, Any],
     ai_summary: str,
 ) -> None:
     severity = risk["severity"]
+    confidence_score = risk.get("confidence_score", 0)
+    confidence_level = risk.get("confidence_level", "LOW")
+    evidence_list = risk.get("evidence", [])
+
     color_map = {
         "CRITICAL": "bold red",
         "HIGH": "red",
@@ -52,11 +58,24 @@ def display_results(
     }
     sev_style = color_map.get(severity, "white")
 
+    panel_lines = [
+        f"[{sev_style}]SEVERITY: {severity} ({risk['score']}/100) | CONFIDENCE: {confidence_level} ({confidence_score}/100)[/{sev_style}]"
+    ]
+
+    if evidence_list:
+        panel_lines.append("\n[bold]Evidence:[/bold]")
+        for ev in evidence_list:
+            src = ev.get("source", "Engine")
+            detail = ev.get("detail", "")
+            pts = ev.get("score_impact", 0)
+            panel_lines.append(f"- [{src}] {detail} (+{pts})")
+    else:
+        panel_lines.extend(f"- {r}" for r in risk["reasons"])
+
     console.print(
         Panel(
-            f"[{sev_style}]SEVERITY: {severity} ({risk['score']}/100)[/{sev_style}]\n"
-            + "\n".join(f"- {r}" for r in risk["reasons"]),
-            title="SOC Fast Triage - Risk Assessment",
+            "\n".join(panel_lines),
+            title="SOC Fast Triage - Risk & Confidence Assessment",
             border_style=sev_style,
         )
     )
@@ -106,6 +125,15 @@ def display_results(
             mitre_table.add_row(item["technique_id"], item["technique_name"], item["tactic"])
         console.print(mitre_table)
 
+    if timeline:
+        tl_table = Table(title="Incident Timeline")
+        tl_table.add_column("Timestamp", style="cyan", no_wrap=True)
+        tl_table.add_column("Stage", style="yellow", no_wrap=True)
+        tl_table.add_column("Event", style="white")
+        for entry in timeline:
+            tl_table.add_row(entry["timestamp"], entry["stage"], entry["event"])
+        console.print(tl_table)
+
     console.print(Panel(ai_summary, title="AI Analyst Case Note", border_style="blue"))
 
 
@@ -115,6 +143,7 @@ def save_reports(
     iocs: Dict[str, Any],
     enrichment: Dict[str, Any],
     mitre_matches: list,
+    timeline: List[Dict[str, Any]],
     risk: Dict[str, Any],
     ai_summary: str,
 ) -> tuple[Path, Path]:
@@ -131,6 +160,7 @@ def save_reports(
         "iocs": iocs,
         "enrichment": enrichment,
         "mitre_attack": mitre_matches,
+        "timeline": timeline,
         "ai_analysis": ai_summary,
         "raw_alert": alert_text,
     }
@@ -144,17 +174,40 @@ def save_reports(
         if mitre_matches
         else "- None matched"
     )
-    reason_lines = "\n".join(f"- {r}" for r in risk["reasons"])
+
+    timeline_lines = (
+        "\n".join(
+            f"- **{t['timestamp']}** | *{t['stage']}* — {t['event']}"
+            for t in timeline
+        )
+        if timeline
+        else "- No timeline events extracted"
+    )
+
+    evidence_list = risk.get("evidence", [])
+    if evidence_list:
+        evidence_lines = "\n".join(
+            f"- **[{ev.get('source', 'Engine')}]** {ev.get('detail', '')} (+{ev.get('score_impact', 0)})"
+            for ev in evidence_list
+        )
+    else:
+        evidence_lines = "\n".join(f"- {r}" for r in risk["reasons"])
+
+    confidence_score = risk.get("confidence_score", 0)
+    confidence_level = risk.get("confidence_level", "LOW")
 
     md_content = (
         f"# SOC Fast Triage Case Note\n"
         f"- **Generated At:** {payload['generated_at']}\n"
         f"- **Severity:** {risk['severity']}\n"
-        f"- **Risk Score:** {risk['score']}/100\n\n"
-        f"## Risk Breakdown\n"
-        f"{reason_lines}\n\n"
+        f"- **Risk Score:** {risk['score']}/100\n"
+        f"- **Confidence:** {confidence_level} ({confidence_score}/100)\n\n"
+        f"## Evidence & Risk Breakdown\n"
+        f"{evidence_lines}\n\n"
         f"## MITRE ATT&CK Mapping\n"
         f"{mitre_lines}\n\n"
+        f"## Incident Timeline\n"
+        f"{timeline_lines}\n\n"
         f"## Extracted IOCs\n"
         f"```json\n"
         f"{json.dumps(iocs, indent=2)}\n"
@@ -188,6 +241,9 @@ def main():
     console.print("[bold cyan]Mapping MITRE ATT&CK techniques...[/bold cyan]")
     mitre_matches = map_mitre_techniques(alert_text)
 
+    console.print("[bold cyan]Building incident timeline...[/bold cyan]")
+    timeline = extract_timeline(alert_text)
+
     console.print("[bold cyan]Calculating risk score...[/bold cyan]")
     risk = calculate_risk_score(alert_text, enrichment, mitre_matches)
 
@@ -197,7 +253,7 @@ def main():
         console.print("[bold cyan]Generating AI analysis...[/bold cyan]")
         ai_summary = generate_ai_analysis(alert_text, iocs, enrichment, mitre_matches, risk)
 
-    display_results(iocs, enrichment, mitre_matches, risk, ai_summary)
+    display_results(iocs, enrichment, mitre_matches, timeline, risk, ai_summary)
 
     md_file, json_file = save_reports(
         args.output,
@@ -205,6 +261,7 @@ def main():
         iocs,
         enrichment,
         mitre_matches,
+        timeline,
         risk,
         ai_summary,
     )
