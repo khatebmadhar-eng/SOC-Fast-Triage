@@ -1,29 +1,43 @@
-# SOC Fast Triage
+# 🛡️ SOC-Fast-Triage
 
-A Python command-line tool designed for SOC Tier-1 and Tier-2 analysts to accelerate initial alert triage. It automatically extracts and refangs Indicators of Compromise (IOCs), enriches them against threat intelligence APIs, maps alert behaviors to MITRE ATT&CK techniques, calculates a weighted risk score, and generates structured Markdown and JSON case notes.
+**Automated Security Operations Center (SOC) Alert Triage, Threat Intelligence Enrichment & Incident Investigation Command Center**
 
-## Features
+`SOC-Fast-Triage` transforms raw SIEM/EDR alerts into structured, actionable incident investigations within seconds. It automates Indicator of Compromise (IOC) extraction, external threat intelligence enrichment, MITRE ATT&CK technique mapping, risk & confidence scoring, chronological timeline reconstruction, AI-assisted analyst case notes, and real-time visualization through a web-based SOC Command Dashboard.
 
-- **IOC Extraction & Refanging:** Extracts public/private IPv4 addresses, domains, URLs, email addresses, and file hashes (MD5, SHA1, SHA256), automatically converting defanged indicators (`hxxp://`, `[.]`, `[@]`).
-- **Threat Intelligence Enrichment:** Queries **VirusTotal** (IPs, domains, URLs, file hashes) and **AbuseIPDB** (IP reputation, confidence score, ISP, Tor status).
-- **Local SQLite Caching:** Caches API responses for 24 hours in `triage_cache.db` to conserve API rate limits and speed up repeated lookups.
-- **MITRE ATT&CK Mapping:** Maps alert keywords and command-line behaviors to relevant MITRE ATT&CK techniques and tactics.
-- **Risk Scoring Engine:** Calculates a normalized `0-100` risk score (`LOW`, `MEDIUM`, `HIGH`, `CRITICAL`) with clear scoring justifications.
-- **AI Case Summary (Optional):** Uses **Google Gemini** (`gemini-2.5-flash`) to generate an executive summary, containment actions, and follow-up investigation steps.
-- **Automated Reporting:** Exports clean `.md` and `.json` triage reports into the `reports/` directory.
+---
 
-## Project Structure
+## ✨ Key Capabilities
+
+* **🔍 Automated IOC Extraction (`extractor.py`)**
+  Extracts and classifies public/private IPv4 addresses, domains, URLs, email addresses, and file hashes (MD5, SHA-1, SHA-256) from unstructured raw alert logs.
+* **🌐 Threat Intelligence Enrichment (`enricher.py`)**
+  Queries external threat intelligence providers (such as VirusTotal and AbuseIPDB) to gather reputation scores, geolocation metadata, detection counts, and Tor exit-node indicators.
+* **⚔️ MITRE ATT&CK Behavioral Mapping (`mitre_mapper.py`)**
+  Correlates observed alert patterns and command behaviors with relevant MITRE ATT&CK Tactics and Techniques.
+* **📊 Risk & Confidence Scoring Engine (`scorer.py`)**
+  Calculates a weighted `0–100` **Risk Score** and **Confidence Score** backed by corroborated evidence signals and severity classification (`LOW`, `MEDIUM`, `HIGH`, `CRITICAL`).
+* **🕒 Chronological Incident Timeline (`timeline.py`)**
+  Reconstructs timestamps and attack stages into a clean sequence of events for rapid forensic review.
+* **🤖 AI Analyst Case Note Generator (`ai_analyst.py`)**
+  Generates structured L1/L2 SOC investigation summaries, impact assessments, and recommended containment actions.
+* **🖥️ Interactive SOC Command Dashboard (`dashboard.py`)**
+  * **Live Threat Map:** Powered by `D3.js` and `TopoJSON` with animated attack-vector arcs from malicious origins to the monitored SOC perimeter.
+  * **Full-Page Focus Views:** Dedicated full-screen views for **AI Case Notes**, **IOC Intelligence**, **MITRE ATT&CK Mapping**, **Incident Timeline**, **Reports & Evidence**, and **New Alert Investigation**.
+  * **Persistent Case Exports:** Automatically saves structured `.json` telemetry and `.md` case reports in the `reports/` directory.
+
+---
+
+## 🏗️ Project Architecture
 
 ```text
-soc-fast-triage/
-├── main.py                  # CLI entry point, terminal output, and report generation
-├── extractor.py             # IOC extraction and defanged indicator normalization
-├── enricher.py              # VirusTotal and AbuseIPDB API integrations
-├── cache.py                 # SQLite caching layer for threat intelligence responses
-├── mitre_mapper.py          # Rule-based MITRE ATT&CK technique mapper
-├── scorer.py                # Risk scoring and severity classification engine
-├── ai_analyst.py            # Gemini AI triage summary generator
-├── requirements.txt         # Python dependencies
-├── .env.example             # Environment variable template
-├── sample_alert.txt         # Sample PowerShell/C2 alert for testing
-└── phishing_auth_alert.txt  # Sample phishing/impossible travel alert for testing
+SOC-Fast-Triage/
+├── main.py            # CLI orchestration pipeline (extract -> enrich -> map -> score -> AI -> save)
+├── dashboard.py       # Flask web server & interactive SOC Command Center UI
+├── extractor.py       # Regex-based IOC extraction engine
+├── enricher.py        # Threat intelligence API integration (VirusTotal / AbuseIPDB)
+├── mitre_mapper.py    # MITRE ATT&CK tactic & technique correlation
+├── scorer.py          # Multi-signal risk & confidence scoring engine
+├── timeline.py        # Log timestamp & attack-stage timeline parser
+├── ai_analyst.py      # AI-driven SOC case note synthesis
+├── requirements.txt   # Python dependencies
+└── reports/           # Generated JSON & Markdown investigation reports
